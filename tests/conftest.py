@@ -9,10 +9,13 @@ Lifecycle:
 - once per test run: drop and recreate all tables from the models
 - before each test: seed the default tags, reset the rate limiter, and
   swap Redis for an empty in-memory fake
+- Celery tasks run immediately, in the test process ("eager" mode), using
+  the test's database session, so no broker or worker is needed
 - after each test: empty every table, so tests never affect each other
 """
 
 import os
+from contextlib import nullcontext
 
 import fakeredis
 import pytest
@@ -22,11 +25,13 @@ from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import Session
 
 from app.core import cache
+from app.core.celery_app import celery_app
 from app.core.database import get_db
 from app.core.rate_limit import limiter
 from app.core.security import hash_password
 from app.main import app
 from app.models import Base, Tag, Tier, User
+from app.tasks import clicks
 from tests.helpers import TEST_PASSWORD, auth_headers
 
 load_dotenv()
@@ -90,11 +95,26 @@ def fake_redis(monkeypatch):
 
 
 @pytest.fixture
-def client(db_session):
+def run_tasks_inline(db_session, monkeypatch):
+    """Run Celery tasks immediately, in the test, against the test database.
+
+    Eager mode makes `.delay(...)` run the task right away instead of queuing
+    it. Tasks open their own session with SessionLocal; here that returns the
+    test's session instead (left open by `nullcontext`), so tasks write to the
+    test database and the test sees their changes straight away.
+    """
+    monkeypatch.setattr(celery_app.conf, "task_always_eager", True)
+    monkeypatch.setattr(celery_app.conf, "task_eager_propagates", True)
+    monkeypatch.setattr(clicks, "SessionLocal", lambda: nullcontext(db_session))
+
+
+@pytest.fixture
+def client(db_session, run_tasks_inline):
     """Give a test an HTTP client for the app, wired to the test database.
 
     `dependency_overrides` makes every endpoint receive the test's session
-    instead of a session on the development database.
+    instead of a session on the development database. Background tasks run
+    inline (see `run_tasks_inline`).
     """
 
     def override_get_db():

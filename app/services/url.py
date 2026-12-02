@@ -326,6 +326,8 @@ def record_click(
 ) -> None:
     """Save one visit to a URL and add 1 to its click count.
 
+    Runs in a Celery worker (see `app.tasks.clicks`), not during the redirect.
+
     The visitor's city and country are looked up from their IP address; if
     that fails, they are stored as unknown. The click and the count change
     are saved in one transaction, and the count is incremented in SQL, so
@@ -345,19 +347,3 @@ def record_click(
     )
     db.execute(update(URL).where(URL.id == url_id).values(click_count=URL.click_count + 1))
     db.commit()
-
-
-def resolve_short_code(
-    db: Session,
-    short_code: str,
-    ip_address: str,
-    user_agent: str,
-    referrer: str | None,
-) -> str:
-    """Record a visit to a short code and return the URL to redirect to.
-
-    Raises 404 if the short code is unknown, deleted or expired.
-    """
-    target = get_redirect_target(db, short_code)
-    record_click(db, target.url_id, ip_address, user_agent, referrer)
-    return target.original_url

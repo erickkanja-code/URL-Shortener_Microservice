@@ -20,6 +20,10 @@ DATABASE_URL = os.environ["DATABASE_URL"]
 REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
 REDIRECT_CACHE_TTL_SECONDS = int(os.getenv("REDIRECT_CACHE_TTL_SECONDS", "3600"))
 
+# Celery's broker: the queue that background tasks wait in. Defaults to the
+# same Redis server as the cache.
+CELERY_BROKER_URL = os.getenv("CELERY_BROKER_URL", REDIS_URL)
+
 # JWT settings. The secret key signs every token: anyone who has it can
 # create valid tokens, so it must stay secret and never be committed.
 JWT_SECRET_KEY = os.environ["JWT_SECRET_KEY"]

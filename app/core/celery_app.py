@@ -1,0 +1,49 @@
+"""The Celery application: runs background tasks in separate worker processes.
+
+Start a worker with:
+    celery -A app.core.celery_app:celery_app worker --loglevel=info
+
+The API sends tasks with `.delay(...)`, which only puts a message on the
+Redis queue. A worker takes it off the queue and runs it, so the API can
+answer its request without waiting for the work to finish.
+"""
+
+from celery import Celery
+from celery.signals import worker_process_init
+
+from app.core.config import CELERY_BROKER_URL
+from app.core.database import engine
+
+celery_app = Celery(
+    "url_shortener",
+    broker=CELERY_BROKER_URL,
+    include=["app.tasks.clicks"],
+)
+
+celery_app.conf.update(
+    # Tasks travel as JSON, so their arguments must be plain data (ids, strings).
+    task_serializer="json",
+    accept_content=["json"],
+    timezone="UTC",
+    enable_utc=True,
+    # Nothing waits for a task's return value, so don't store results.
+    task_ignore_result=True,
+    # Acknowledge a task only after it finishes: if a worker crashes halfway,
+    # the task goes back on the queue instead of being lost.
+    task_acks_late=True,
+    task_reject_on_worker_lost=True,
+    # Take one task at a time, so tasks aren't held by a busy worker.
+    worker_prefetch_multiplier=1,
+    broker_connection_retry_on_startup=True,
+)
+
+
+@worker_process_init.connect
+def reset_database_pool(**kwargs) -> None:
+    """Give each worker process its own database connections.
+
+    Celery starts worker processes by copying (forking) the main one. Database
+    connections must never be shared between processes, so each new process
+    discards the copied pool and opens fresh connections when it needs them.
+    """
+    engine.dispose(close=False)

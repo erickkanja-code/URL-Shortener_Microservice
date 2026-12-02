@@ -10,3 +10,4 @@ email-validator
 pyjwt
 slowapi
 httpx
+celery[redis]
