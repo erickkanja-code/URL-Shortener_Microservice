@@ -16,16 +16,20 @@ them into HTTP responses.
 
 import secrets
 import string
+from datetime import datetime, timezone
+from typing import NamedTuple
 
 from fastapi import HTTPException
 from sqlalchemy import exists, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core.cache import cache_delete, cache_get, cache_set
+from app.core.config import REDIRECT_CACHE_TTL_SECONDS
 from app.core.geolocation import lookup_location
 from app.managers.url import URLManager
 from app.models import URL, Click, Tag, User
-from app.schemas.url import URLCreate, URLUpdate
+from app.schemas.url import URLCreate, URLSort, URLStatus, URLUpdate
 from app.services.tiers import ensure_can_use_custom_alias, ensure_within_active_url_limit
 
 ALPHABET = string.ascii_letters + string.digits
@@ -92,6 +96,30 @@ def ensure_owner(url: URL, user: User) -> None:
         raise HTTPException(status_code=403, detail="You do not own this URL")
 
 
+def ensure_not_deleted(url: URL) -> None:
+    """Raise 410 if the URL has been deleted.
+
+    Deleted URLs keep their details and click history, which can still be
+    read, but they can no longer be changed or deleted again.
+    """
+    if not url.is_active:
+        raise HTTPException(status_code=410, detail="This URL has been deleted")
+
+
+def ensure_not_already_shortened(
+    db: Session, owner: User, original_url: str, ignore_url_id: int | None = None
+) -> None:
+    """Raise 409 if the owner already has a short URL for `original_url`.
+
+    `ignore_url_id` skips one URL, so an update can keep its own address.
+    """
+    query = select(URL.id).where(URL.original_url == original_url, URL.owner_id == owner.id)
+    if ignore_url_id is not None:
+        query = query.where(URL.id != ignore_url_id)
+    if db.scalar(select(exists(query))):
+        raise HTTPException(status_code=409, detail="This URL has already been shortened")
+
+
 def create_url(db: Session, payload: URLCreate, owner: User) -> URL:
     """Create and save a short URL owned by the given user.
 
@@ -106,11 +134,7 @@ def create_url(db: Session, payload: URLCreate, owner: User) -> URL:
     rejects the insert and the client gets a 409 instead of a server error.
     """
     original_url = str(payload.original_url)
-    duplicate = db.scalar(
-        select(URL).where(URL.original_url == original_url, URL.owner_id == owner.id)
-    )
-    if duplicate:
-        raise HTTPException(status_code=409, detail="This URL has already been shortened")
+    ensure_not_already_shortened(db, owner, original_url)
 
     if payload.custom_alias:
         ensure_can_use_custom_alias(owner)
@@ -144,30 +168,43 @@ def create_url(db: Session, payload: URLCreate, owner: User) -> URL:
 
 
 def list_urls(
-    db: Session, owner: User, page: int, size: int, tag: str | None = None
+    db: Session,
+    owner: User,
+    page: int,
+    size: int,
+    tag: str | None = None,
+    status: URLStatus = URLStatus.ALL,
+    sort: URLSort = URLSort.NEWEST,
 ) -> tuple[list[URL], int]:
-    """Return one page of the owner's URLs, newest first, and their total count.
+    """Return one page of the owner's URLs and the total number that match.
 
-    If `tag` is given, only URLs with a tag of that name are included, ignoring
-    case. The total counts the same filtered URLs. Pages are numbered from 1.
-    URLs created at the same moment are ordered by id, so pages never overlap
-    or skip rows.
+    - `status` picks which URLs: all, only active ones (URLManager.active_urls)
+      or only expired ones (URLManager.expired_urls).
+    - `tag`, if given, keeps only URLs with a tag of that name, ignoring case.
+    - `sort` orders them: newest first, or most clicked first
+      (URLManager.popular_urls).
+
+    The total counts the same filtered URLs. Pages are numbered from 1, and
+    ties are broken by id, so pages never overlap or skip rows.
     """
-    filters = [URL.owner_id == owner.id]
+    base_queries = {
+        URLStatus.ALL: select(URL),
+        URLStatus.ACTIVE: URLManager.active_urls(),
+        URLStatus.EXPIRED: URLManager.expired_urls(),
+    }
+    query = base_queries[status].where(URL.owner_id == owner.id)
     if tag:
-        filters.append(URL.tags.any(func.lower(Tag.name) == tag.lower()))
+        query = query.where(URL.tags.any(func.lower(Tag.name) == tag.lower()))
 
-    total = db.scalar(select(func.count()).select_from(URL).where(*filters))
+    total = db.scalar(select(func.count()).select_from(query.subquery()))
 
-    query = URLManager.with_owner_and_tags(
-        select(URL)
-        .where(*filters)
-        .order_by(URL.created_at.desc(), URL.id.desc())
-        .offset((page - 1) * size)
-        .limit(size)
-    )
-    urls = list(db.scalars(query).all())
+    if sort == URLSort.POPULAR:
+        query = URLManager.popular_urls(query)
+    else:
+        query = query.order_by(URL.created_at.desc())
+    query = query.order_by(URL.id.desc()).offset((page - 1) * size).limit(size)
 
+    urls = list(db.scalars(URLManager.with_owner_and_tags(query)).all())
     return urls, total
 
 
@@ -175,39 +212,138 @@ def update_url(db: Session, short_code: str, payload: URLUpdate, user: User) -> 
     """Update only the fields the client sent, and return the updated URL.
 
     Raises 404 if the short code does not exist, 403 if the user does not
-    own the URL or a Free user would go over the active URL limit (by
-    reactivating a URL or extending its expiry), and 400 for unknown tags.
+    own the URL, 410 if it has been deleted, 409 if the new address is one
+    the user already shortened, 400 for unknown tags, and 403 if a Free
+    user would go over the active URL limit by reviving an expired URL.
     Sending `tags` replaces the URL's tags.
     """
     url = get_url(db, short_code)
     ensure_owner(url, user)
+    ensure_not_deleted(url)
 
     changes = payload.model_dump(exclude_unset=True, exclude={"tags"})
+    if "original_url" in changes:
+        changes["original_url"] = str(payload.original_url)
+        ensure_not_already_shortened(db, user, changes["original_url"], ignore_url_id=url.id)
+
     for field, value in changes.items():
         setattr(url, field, value)
-    if "original_url" in changes:
-        url.original_url = str(payload.original_url)
 
     if payload.tags is not None:
         url.tags = get_tags(db, payload.tags)
 
-    if "is_active" in changes or "expires_at" in changes:
+    if "expires_at" in changes:
         db.flush()
         ensure_within_active_url_limit(db, user)
 
     db.commit()
+    invalidate_redirect(url.short_code)
     return url
 
 
 def deactivate_url(db: Session, short_code: str, user: User) -> None:
-    """Deactivate a URL instead of deleting it, keeping its click history.
+    """Delete a URL by deactivating it, keeping its click history.
 
-    Raises 404 if the short code does not exist, and 403 if the user does
-    not own the URL.
+    Deletion is final: a deleted URL stops redirecting and can no longer be
+    changed. Raises 404 if the short code does not exist, 403 if the user
+    does not own the URL, and 410 if it was already deleted.
     """
     url = get_url(db, short_code)
     ensure_owner(url, user)
+    ensure_not_deleted(url)
     url.is_active = False
+    db.commit()
+    invalidate_redirect(url.short_code)
+
+
+# ---------- Redirects (cache-aside) ----------
+
+
+class RedirectTarget(NamedTuple):
+    """What a redirect needs to know about a short code: where to go, and
+    which URL to record the click against."""
+
+    url_id: int
+    original_url: str
+
+
+def redirect_cache_key(short_code: str) -> str:
+    """Return the Redis key that caches a short code's redirect target."""
+    return f"redirect:{short_code}"
+
+
+def invalidate_redirect(short_code: str) -> None:
+    """Remove a short code's cached redirect, so the next visit reads the database.
+
+    Called after every change that can affect where, or whether, a short
+    code redirects: updating and deleting a URL.
+    """
+    cache_delete(redirect_cache_key(short_code))
+
+
+def cache_ttl_for(url: URL) -> int:
+    """Return how long a URL's redirect may stay cached, in seconds.
+
+    Never longer than REDIRECT_CACHE_TTL_SECONDS, and never past the URL's
+    expiry, so an expired URL can't keep redirecting from the cache.
+    """
+    if url.expires_at is None:
+        return REDIRECT_CACHE_TTL_SECONDS
+    seconds_left = int((url.expires_at - datetime.now(timezone.utc)).total_seconds())
+    return max(1, min(REDIRECT_CACHE_TTL_SECONDS, seconds_left))
+
+
+def get_redirect_target(db: Session, short_code: str) -> RedirectTarget:
+    """Return where a short code redirects to, checking Redis before the database.
+
+    1. Check Redis. If the short code is cached, return it immediately.
+    2. Otherwise, look up the active URL in the database (404 if it is
+       unknown, deleted or expired), cache it, and return it.
+
+    Only redirectable URLs are cached; a 404 is never cached.
+    """
+    key = redirect_cache_key(short_code)
+
+    cached = cache_get(key)
+    if cached is not None:
+        return RedirectTarget(**cached)
+
+    url = db.scalar(URLManager.active_urls().where(URL.short_code == short_code))
+    if url is None:
+        raise HTTPException(status_code=404, detail="URL not found")
+
+    target = RedirectTarget(url_id=url.id, original_url=url.original_url)
+    cache_set(key, target._asdict(), cache_ttl_for(url))
+    return target
+
+
+def record_click(
+    db: Session,
+    url_id: int,
+    ip_address: str,
+    user_agent: str,
+    referrer: str | None,
+) -> None:
+    """Save one visit to a URL and add 1 to its click count.
+
+    The visitor's city and country are looked up from their IP address; if
+    that fails, they are stored as unknown. The click and the count change
+    are saved in one transaction, and the count is incremented in SQL, so
+    simultaneous clicks are never lost.
+    """
+    location = lookup_location(ip_address)
+
+    db.add(
+        Click(
+            url_id=url_id,
+            ip_address=ip_address,
+            user_agent=user_agent,
+            referrer=referrer,
+            city=location.city,
+            country=location.country,
+        )
+    )
+    db.execute(update(URL).where(URL.id == url_id).values(click_count=URL.click_count + 1))
     db.commit()
 
 
@@ -220,30 +356,8 @@ def resolve_short_code(
 ) -> str:
     """Record a visit to a short code and return the URL to redirect to.
 
-    Only active, non-expired URLs resolve; anything else raises 404. The
-    visitor's city and country are looked up from their IP address; if that
-    fails, they are stored as unknown. The click is saved and `click_count`
-    is incremented in the same transaction. The increment runs in SQL, so
-    simultaneous clicks are never lost.
+    Raises 404 if the short code is unknown, deleted or expired.
     """
-    url = db.scalar(URLManager.active_urls().where(URL.short_code == short_code))
-    if url is None:
-        raise HTTPException(status_code=404, detail="URL not found")
-
-    location = lookup_location(ip_address)
-
-    db.add(
-        Click(
-            url_id=url.id,
-            ip_address=ip_address,
-            user_agent=user_agent,
-            referrer=referrer,
-            city=location.city,
-            country=location.country,
-        )
-    )
-    db.execute(update(URL).where(URL.id == url.id).values(click_count=URL.click_count + 1))
-    original_url = url.original_url
-    db.commit()
-
-    return original_url
+    target = get_redirect_target(db, short_code)
+    record_click(db, target.url_id, ip_address, user_agent, referrer)
+    return target.original_url

@@ -1,15 +1,17 @@
 """Schemas for creating, updating and returning URLs.
 
 Every URL submitted to the API passes through `SafeHttpUrl`, which
-sanitizes it before any business logic runs. Text fields have surrounding
-whitespace stripped.
+sanitizes it before any business logic runs. Expiry dates must be in the
+future, text fields have surrounding whitespace stripped, and request bodies
+with unknown fields are rejected.
 """
 
 import ipaddress
-from datetime import datetime
+from datetime import datetime, timezone
+from enum import StrEnum
 from typing import Annotated
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, HttpUrl
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, HttpUrl, model_validator
 
 from app.schemas.tag import TagResponse
 from app.schemas.user import OwnerResponse
@@ -48,19 +50,51 @@ SafeHttpUrl = Annotated[HttpUrl, AfterValidator(check_url_is_safe)]
 """An http(s) URL that has been sanitized by `check_url_is_safe`."""
 
 
+def check_expiry_is_in_the_future(expires_at: datetime) -> datetime:
+    """Reject expiry dates that are not in the future.
+
+    A date sent without a timezone is treated as UTC, the same way the
+    database would store it. A ValueError becomes a 422 response.
+    """
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    if expires_at <= datetime.now(timezone.utc):
+        raise ValueError("expires_at must be in the future")
+    return expires_at
+
+
+FutureDatetime = Annotated[datetime, AfterValidator(check_expiry_is_in_the_future)]
+"""A date and time that must be in the future."""
+
+
+class URLStatus(StrEnum):
+    """Which of a user's URLs to list."""
+
+    ALL = "all"
+    ACTIVE = "active"  # active and not expired
+    EXPIRED = "expired"  # past their expiry date
+
+
+class URLSort(StrEnum):
+    """How to order a list of URLs."""
+
+    NEWEST = "newest"
+    POPULAR = "popular"  # most clicks first
+
+
 class URLCreate(BaseModel):
     """Request body for creating a short URL.
 
     The owner is always the logged-in user, taken from the access token.
     """
 
-    model_config = ConfigDict(str_strip_whitespace=True)
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
 
     original_url: SafeHttpUrl
     custom_alias: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{3,10}$")
     title: str | None = Field(default=None, max_length=255)
     description: str | None = Field(default=None, max_length=500)
-    expires_at: datetime | None = None
+    expires_at: FutureDatetime | None = None
     tags: list[str] = []
 
 
@@ -68,16 +102,25 @@ class URLUpdate(BaseModel):
     """Request body for updating a URL.
 
     Every field is optional, and only the fields actually sent are changed.
+    Sending null clears an optional field (for example, `expires_at: null`
+    removes the expiry). A URL is deleted only through DELETE, so there is
+    no `is_active` field here.
     """
 
-    model_config = ConfigDict(str_strip_whitespace=True)
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
 
     original_url: SafeHttpUrl | None = None
     title: str | None = Field(default=None, max_length=255)
     description: str | None = Field(default=None, max_length=500)
-    expires_at: datetime | None = None
-    is_active: bool | None = None
+    expires_at: FutureDatetime | None = None
     tags: list[str] | None = None
+
+    @model_validator(mode="after")
+    def original_url_cannot_be_cleared(self) -> "URLUpdate":
+        """Reject `original_url: null`: every URL must point somewhere."""
+        if "original_url" in self.model_fields_set and self.original_url is None:
+            raise ValueError("original_url cannot be null")
+        return self
 
 
 class URLResponse(BaseModel):

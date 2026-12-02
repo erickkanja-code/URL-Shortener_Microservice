@@ -10,7 +10,14 @@ from typing import Annotated
 from fastapi import APIRouter, Query
 
 from app.api.deps import CurrentUserDep, SessionDep
-from app.schemas.url import URLCreate, URLListResponse, URLResponse, URLUpdate
+from app.schemas.url import (
+    URLCreate,
+    URLListResponse,
+    URLResponse,
+    URLSort,
+    URLStatus,
+    URLUpdate,
+)
 from app.services import url as url_service
 
 router = APIRouter(prefix="/urls", tags=["URLs"])
@@ -29,12 +36,16 @@ def list_urls(
     page: Annotated[int, Query(ge=1)] = 1,
     size: Annotated[int, Query(ge=1, le=100)] = 10,
     tag: Annotated[str | None, Query(max_length=50)] = None,
+    status: URLStatus = URLStatus.ALL,
+    sort: URLSort = URLSort.NEWEST,
 ):
-    """List one page of the logged-in user's URLs, newest first.
+    """List one page of the logged-in user's URLs.
 
-    Pass `tag` to only list URLs with that tag (case-insensitive).
+    - `status`: `all` (default), `active` or `expired`.
+    - `tag`: only URLs with this tag (case-insensitive).
+    - `sort`: `newest` (default) or `popular` (most clicks first).
     """
-    urls, total = url_service.list_urls(db, current_user, page, size, tag)
+    urls, total = url_service.list_urls(db, current_user, page, size, tag, status, sort)
     return {"items": urls, "total": total, "page": page, "size": size}
 
 
@@ -45,7 +56,7 @@ def get_url(short_code: str, db: SessionDep, current_user: CurrentUserDep):
 
 
 @router.put("/{short_code}/", response_model=URLResponse)
-def update_url.,(short_code: str, payload: URLUpdate, db: SessionDep, current_user: CurrentUserDep):
+def update_url(short_code: str, payload: URLUpdate, db: SessionDep, current_user: CurrentUserDep):
     """Update the fields sent in the request body. Only the owner may do this."""
     return url_service.update_url(db, short_code, payload, current_user)
 

@@ -7,18 +7,21 @@ from the development one: every table in it is emptied after each test.
 
 Lifecycle:
 - once per test run: drop and recreate all tables from the models
-- before each test: seed the default tags and reset the rate limiter
+- before each test: seed the default tags, reset the rate limiter, and
+  swap Redis for an empty in-memory fake
 - after each test: empty every table, so tests never affect each other
 """
 
 import os
 
+import fakeredis
 import pytest
 from dotenv import load_dotenv
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import Session
 
+from app.core import cache
 from app.core.database import get_db
 from app.core.rate_limit import limiter
 from app.core.security import hash_password
@@ -72,6 +75,18 @@ def reset_rate_limiter():
     tests, so login attempts in one test could get another test rate-limited.
     """
     limiter.reset()
+
+
+@pytest.fixture(autouse=True)
+def fake_redis(monkeypatch):
+    """Replace the Redis client with an empty in-memory fake for every test.
+
+    The tests need no Redis server, and nothing cached in one test can
+    leak into another.
+    """
+    fake = fakeredis.FakeRedis(decode_responses=True)
+    monkeypatch.setattr(cache, "redis_client", fake)
+    return fake
 
 
 @pytest.fixture

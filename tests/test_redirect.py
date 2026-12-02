@@ -1,9 +1,11 @@
 """Tests for the public redirect endpoint, GET /{short_code}/."""
 
+from datetime import datetime, timedelta, timezone
+
 from sqlalchemy import select
 
 from app.core.geolocation import Location
-from app.models import Click
+from app.models import URL, Click
 from app.services import url as url_service
 from tests.helpers import create_url, url_detail
 
@@ -81,8 +83,16 @@ def test_redirect_returns_404_for_deactivated_url(client, user_headers):
     assert visit(client, created["short_code"]).status_code == 404
 
 
-def test_redirect_returns_404_for_expired_url(client, db_session, user_headers):
-    created = create_url(client, user_headers, expires_at="2020-01-01T00:00:00Z")
+def test_redirect_returns_404_for_expired_url(client, db_session, user):
+    db_session.add(
+        URL(
+            original_url="https://example.com/old",
+            short_code="expired",
+            owner_id=user.id,
+            expires_at=datetime.now(timezone.utc) - timedelta(days=1),
+        )
+    )
+    db_session.commit()
 
-    assert visit(client, created["short_code"]).status_code == 404
+    assert visit(client, "expired").status_code == 404
     assert db_session.scalars(select(Click)).all() == []

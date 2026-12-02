@@ -73,16 +73,22 @@ def test_expired_urls_do_not_count_toward_the_limit(client, db_session, user, us
     assert response.status_code == 201
 
 
-def test_free_user_cannot_reactivate_a_url_over_the_limit(client, user_headers):
-    urls = create_many_urls(client, user_headers, FREE_ACTIVE_URL_LIMIT)
-    first = urls[0]["short_code"]
-    client.delete(url_detail(first), headers=user_headers)
-    create_url(client, user_headers, "https://takes-the-free-slot.com")
+def test_free_user_cannot_revive_an_expired_url_over_the_limit(client, db_session, user, user_headers):
+    db_session.add(
+        URL(
+            original_url="https://old.com",
+            short_code="old",
+            owner_id=user.id,
+            expires_at=datetime.now(timezone.utc) - timedelta(days=1),
+        )
+    )
+    db_session.commit()
+    create_many_urls(client, user_headers, FREE_ACTIVE_URL_LIMIT)
 
-    response = client.put(url_detail(first), json={"is_active": True}, headers=user_headers)
+    response = client.put(url_detail("old"), json={"expires_at": None}, headers=user_headers)
 
     assert response.status_code == 403
-    assert client.get(url_detail(first), headers=user_headers).json()["is_active"] is False
+    assert client.get(url_detail("old"), headers=user_headers).json()["expires_at"] is not None
 
 
 # ---------- Custom aliases ----------

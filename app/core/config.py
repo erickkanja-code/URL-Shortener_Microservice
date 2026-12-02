@@ -15,8 +15,10 @@ from dotenv import load_dotenv
 load_dotenv()
 
 DATABASE_URL = os.environ["DATABASE_URL"]
-REDIS_HOST = os.getenv("REDIS_HOST")
-REDIS_PORT = int(os.getenv("REDIS_PORT", "6379"))
+
+# Redis, used to cache redirects. Docker points this at the redis service.
+REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
+REDIRECT_CACHE_TTL_SECONDS = int(os.getenv("REDIRECT_CACHE_TTL_SECONDS", "3600"))
 
 # JWT settings. The secret key signs every token: anyone who has it can
 # create valid tokens, so it must stay secret and never be committed.

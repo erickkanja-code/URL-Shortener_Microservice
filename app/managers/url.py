@@ -31,9 +31,14 @@ class URLManager:
         return select(URL).where(URL.expires_at <= func.now())
 
     @staticmethod
-    def popular_urls() -> Select:
-        """Return a query for all URLs, ordered from most to fewest clicks."""
-        return select(URL).order_by(URL.click_count.desc())
+    def popular_urls(query: Select | None = None) -> Select:
+        """Return a query ordered from most to fewest clicks.
+
+        Pass an existing query (for example, one user's active URLs) to order
+        it by popularity; with no argument, all URLs are ordered.
+        """
+        base = query if query is not None else select(URL)
+        return base.order_by(URL.click_count.desc())
 
     @staticmethod
     def with_owner_and_tags(query: Select) -> Select:

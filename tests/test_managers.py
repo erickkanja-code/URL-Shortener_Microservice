@@ -58,6 +58,16 @@ def test_popular_urls_are_ordered_by_click_count(db_session, user):
     assert result == ["high", "middle", "low"]
 
 
+def test_popular_urls_can_order_an_existing_query(db_session, user, other_user):
+    add_url(db_session, user, "mine-low", click_count=1)
+    add_url(db_session, user, "mine-high", click_count=20)
+    add_url(db_session, other_user, "theirs", click_count=99)
+
+    query = URLManager.popular_urls(URLManager.active_urls().where(URL.owner_id == user.id))
+
+    assert short_codes(db_session, query) == ["mine-high", "mine-low"]
+
+
 def test_with_owner_and_tags_avoids_n_plus_one_queries(db_session, user, other_user, query_counter):
     tags = db_session.query(Tag).all()
     for number in range(10):

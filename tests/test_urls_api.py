@@ -1,8 +1,11 @@
 """Tests for the URL management endpoints under /api/v1/urls."""
 
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import select
 
 from app.core.security import REFRESH_TOKEN_TYPE, create_token
+from app.models import URL, Tag
 from app.services.url import ALPHABET, SHORT_CODE_LENGTH
 from tests.helpers import URLS_ENDPOINT, create_url, url_detail
 
@@ -318,3 +321,81 @@ def test_tag_search_works_with_pagination(client, user_headers):
 
     assert body["total"] == 3
     assert [item["original_url"] for item in body["items"]] == ["https://tagged.com/0"]
+
+
+# ---------- Status filter and popularity sort (URLManager queries) ----------
+
+def add_url(db_session, owner, short_code, **fields):
+    """Insert a URL directly, to set fields the API does not allow (like a past expiry)."""
+    url = URL(original_url=f"https://example.com/{short_code}", short_code=short_code, owner_id=owner.id, **fields)
+    db_session.add(url)
+    db_session.commit()
+    return url
+
+
+def short_codes_in(body):
+    return [item["short_code"] for item in body["items"]]
+
+
+def test_list_active_urls_excludes_expired_and_deactivated(client, db_session, user, user_headers):
+    add_url(db_session, user, "live")
+    add_url(db_session, user, "expired", expires_at=datetime.now(timezone.utc) - timedelta(days=1))
+    add_url(db_session, user, "deleted", is_active=False)
+
+    body = client.get(URLS_ENDPOINT, params={"status": "active"}, headers=user_headers).json()
+
+    assert short_codes_in(body) == ["live"]
+    assert body["total"] == 1
+
+
+def test_list_expired_urls_only_returns_expired_ones(client, db_session, user, user_headers):
+    add_url(db_session, user, "live")
+    add_url(db_session, user, "future", expires_at=datetime.now(timezone.utc) + timedelta(days=1))
+    add_url(db_session, user, "expired", expires_at=datetime.now(timezone.utc) - timedelta(days=1))
+
+    body = client.get(URLS_ENDPOINT, params={"status": "expired"}, headers=user_headers).json()
+
+    assert short_codes_in(body) == ["expired"]
+    assert body["total"] == 1
+
+
+def test_list_all_urls_is_the_default(client, db_session, user, user_headers):
+    add_url(db_session, user, "live")
+    add_url(db_session, user, "expired", expires_at=datetime.now(timezone.utc) - timedelta(days=1))
+    add_url(db_session, user, "deleted", is_active=False)
+
+    body = client.get(URLS_ENDPOINT, headers=user_headers).json()
+
+    assert body["total"] == 3
+
+
+def test_list_popular_urls_puts_most_clicked_first(client, db_session, user, user_headers):
+    add_url(db_session, user, "low", click_count=1)
+    add_url(db_session, user, "high", click_count=50)
+    add_url(db_session, user, "middle", click_count=10)
+
+    body = client.get(URLS_ENDPOINT, params={"sort": "popular"}, headers=user_headers).json()
+
+    assert short_codes_in(body) == ["high", "middle", "low"]
+
+
+def test_status_sort_and_tag_combine(client, db_session, user, user_headers):
+    tags = {tag.name: tag for tag in db_session.scalars(select(Tag)).all()}
+    add_url(db_session, user, "work-low", click_count=1, tags=[tags["Work"]])
+    add_url(db_session, user, "work-high", click_count=9, tags=[tags["Work"]])
+    add_url(db_session, user, "news-high", click_count=99, tags=[tags["News"]])
+    add_url(db_session, user, "work-off", click_count=50, tags=[tags["Work"]], is_active=False)
+
+    body = client.get(
+        URLS_ENDPOINT,
+        params={"status": "active", "tag": "Work", "sort": "popular"},
+        headers=user_headers,
+    ).json()
+
+    assert short_codes_in(body) == ["work-high", "work-low"]
+    assert body["total"] == 2
+
+
+def test_list_rejects_unknown_status_and_sort(client, user_headers):
+    assert client.get(URLS_ENDPOINT, params={"status": "archived"}, headers=user_headers).status_code == 422
+    assert client.get(URLS_ENDPOINT, params={"sort": "oldest"}, headers=user_headers).status_code == 422
