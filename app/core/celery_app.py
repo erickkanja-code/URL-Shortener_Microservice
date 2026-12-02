@@ -3,12 +3,16 @@
 Start a worker with:
     celery -A app.core.celery_app:celery_app worker --loglevel=info
 
+Start the scheduler (exactly one, for periodic tasks) with:
+    celery -A app.core.celery_app:celery_app beat --loglevel=info
+
 The API sends tasks with `.delay(...)`, which only puts a message on the
 Redis queue. A worker takes it off the queue and runs it, so the API can
 answer its request without waiting for the work to finish.
 """
 
 from celery import Celery
+from celery.schedules import crontab
 from celery.signals import worker_process_init
 
 from app.core.config import CELERY_BROKER_URL
@@ -17,7 +21,7 @@ from app.core.database import engine
 celery_app = Celery(
     "url_shortener",
     broker=CELERY_BROKER_URL,
-    include=["app.tasks.clicks"],
+    include=["app.tasks.clicks", "app.tasks.maintenance"],
 )
 
 celery_app.conf.update(
@@ -36,6 +40,14 @@ celery_app.conf.update(
     worker_prefetch_multiplier=1,
     broker_connection_retry_on_startup=True,
 )
+
+# Periodic tasks, sent to the queue by Celery Beat. Times are UTC.
+celery_app.conf.beat_schedule = {
+    "archive-expired-urls-nightly": {
+        "task": "app.tasks.maintenance.archive_expired_urls_task",
+        "schedule": crontab(hour=2, minute=0),  # every day at 02:00 UTC
+    },
+}
 
 
 @worker_process_init.connect

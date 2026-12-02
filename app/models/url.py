@@ -25,7 +25,12 @@ url_tags = Table(
 
 
 class URL(Base):
-    """A shortened URL owned by a user."""
+    """A shortened URL owned by a user.
+
+    A URL stops redirecting when it is deleted by its owner (`is_active` is
+    False) or when it expires. Expired URLs are archived every night:
+    deactivated and stamped with `archived_at`.
+    """
 
     __tablename__ = "urls"
     __table_args__ = (
@@ -48,6 +53,8 @@ class URL(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), index=True
     )
+    # Set by the nightly archive job when an expired URL is archived.
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     owner: Mapped["User"] = relationship(back_populates="urls")
     clicks: Mapped[list["Click"]] = relationship(

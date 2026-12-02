@@ -97,11 +97,13 @@ def ensure_owner(url: URL, user: User) -> None:
 
 
 def ensure_not_deleted(url: URL) -> None:
-    """Raise 410 if the URL has been deleted.
+    """Raise 410 if the URL has been deleted or archived.
 
-    Deleted URLs keep their details and click history, which can still be
-    read, but they can no longer be changed or deleted again.
+    Deleted and archived URLs keep their details and click history, which
+    can still be read, but they can no longer be changed or deleted again.
     """
+    if url.archived_at is not None:
+        raise HTTPException(status_code=410, detail="This URL expired and has been archived")
     if not url.is_active:
         raise HTTPException(status_code=410, detail="This URL has been deleted")
 
@@ -254,6 +256,31 @@ def deactivate_url(db: Session, short_code: str, user: User) -> None:
     url.is_active = False
     db.commit()
     invalidate_redirect(url.short_code)
+
+
+def archive_expired_urls(db: Session) -> int:
+    """Archive every active URL that has expired, and return how many there were.
+
+    Each one is deactivated and stamped with `archived_at`, in a single
+    UPDATE statement run by the database. Their cached redirects are then
+    removed. Run nightly by Celery Beat (see `app.tasks.maintenance`).
+    """
+    expired_ids = (
+        URLManager.expired_urls()
+        .where(URL.is_active.is_(True))
+        .with_only_columns(URL.id)
+    )
+    archived_codes = db.scalars(
+        update(URL)
+        .where(URL.id.in_(expired_ids))
+        .values(is_active=False, archived_at=func.now())
+        .returning(URL.short_code)
+    ).all()
+    db.commit()
+
+    for short_code in archived_codes:
+        invalidate_redirect(short_code)
+    return len(archived_codes)
 
 
 # ---------- Redirects (cache-aside) ----------

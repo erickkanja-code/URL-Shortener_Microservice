@@ -138,6 +138,7 @@ class URLResponse(BaseModel):
     favicon: str | None
     click_count: int
     created_at: datetime
+    archived_at: datetime | None
     owner: OwnerResponse
     tags: list[TagResponse]
 

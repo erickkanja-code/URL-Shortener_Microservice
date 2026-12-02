@@ -31,7 +31,7 @@ from app.core.rate_limit import limiter
 from app.core.security import hash_password
 from app.main import app
 from app.models import Base, Tag, Tier, User
-from app.tasks import clicks
+from app.tasks import clicks, maintenance
 from tests.helpers import TEST_PASSWORD, auth_headers
 
 load_dotenv()
@@ -106,7 +106,7 @@ def run_tasks_inline(db_session, monkeypatch):
     monkeypatch.setattr(celery_app.conf, "task_always_eager", True)
     monkeypatch.setattr(celery_app.conf, "task_eager_propagates", True)
     monkeypatch.setattr(clicks, "SessionLocal", lambda: nullcontext(db_session))
-
+    monkeypatch.setattr(maintenance, "SessionLocal", lambda: nullcontext(db_session))
 
 @pytest.fixture
 def client(db_session, run_tasks_inline):
