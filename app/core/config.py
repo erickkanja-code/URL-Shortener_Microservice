@@ -16,6 +16,9 @@ load_dotenv()
 
 DATABASE_URL = os.environ["DATABASE_URL"]
 
+# The lowest level of log message that is written: DEBUG, INFO, WARNING or ERROR.
+LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
+
 # Redis, used to cache redirects. Docker points this at the redis service.
 REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
 REDIRECT_CACHE_TTL_SECONDS = int(os.getenv("REDIRECT_CACHE_TTL_SECONDS", "3600"))

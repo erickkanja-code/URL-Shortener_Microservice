@@ -7,16 +7,26 @@ with unknown fields are rejected.
 """
 
 import ipaddress
+import logging
 from datetime import datetime, timezone
 from enum import StrEnum
-from typing import Annotated
+from typing import Annotated, NoReturn
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, HttpUrl, model_validator
 
+from app.core.logging import SECURITY_LOGGER_NAME
 from app.schemas.tag import TagResponse
 from app.schemas.user import OwnerResponse
 
 MAX_URL_LENGTH = 2048  # matches the size of the original_url column
+
+security_logger = logging.getLogger(SECURITY_LOGGER_NAME)
+
+
+def reject_unsafe_url(url: HttpUrl, reason: str) -> NoReturn:
+    """Log a security warning about an unsafe URL, then reject it with a 422."""
+    security_logger.warning("unsafe URL rejected", extra={"host": url.host, "reason": reason})
+    raise ValueError(reason)
 
 
 def check_url_is_safe(url: HttpUrl) -> HttpUrl:
@@ -25,16 +35,17 @@ def check_url_is_safe(url: HttpUrl) -> HttpUrl:
     By the time this runs, HttpUrl has already trimmed whitespace, normalized
     the URL and rejected every scheme except http and https (so values like
     "javascript:..." never get here). A ValueError becomes a 422 response.
+    Credentials and private addresses are logged as security warnings.
     """
     if len(str(url)) > MAX_URL_LENGTH:
         raise ValueError(f"URL must be at most {MAX_URL_LENGTH} characters")
 
     if url.username or url.password:
-        raise ValueError("URL must not contain a username or password")
+        reject_unsafe_url(url, "URL must not contain a username or password")
 
     host = (url.host or "").strip("[]")  # IPv6 hosts come wrapped in brackets
     if host == "localhost" or host.endswith(".localhost"):
-        raise ValueError("URL must not point to localhost")
+        reject_unsafe_url(url, "URL must not point to localhost")
 
     try:
         ip = ipaddress.ip_address(host)
@@ -42,7 +53,7 @@ def check_url_is_safe(url: HttpUrl) -> HttpUrl:
         return url  # a domain name, not an IP address
 
     if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_unspecified:
-        raise ValueError("URL must not point to a private or local network address")
+        reject_unsafe_url(url, "URL must not point to a private or local network address")
     return url
 
 

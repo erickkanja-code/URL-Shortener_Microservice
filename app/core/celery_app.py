@@ -13,10 +13,11 @@ answer its request without waiting for the work to finish.
 
 from celery import Celery
 from celery.schedules import crontab
-from celery.signals import worker_process_init
+from celery.signals import setup_logging, worker_process_init
 
 from app.core.config import CELERY_BROKER_URL
 from app.core.database import engine
+from app.core.logging import configure_logging
 
 celery_app = Celery(
     "url_shortener",
@@ -48,6 +49,16 @@ celery_app.conf.beat_schedule = {
         "schedule": crontab(hour=2, minute=0),  # every day at 02:00 UTC
     },
 }
+
+
+@setup_logging.connect
+def use_json_logging(**kwargs) -> None:
+    """Make the worker and Beat log JSON, like the API.
+
+    Connecting to this signal tells Celery not to set up its own text
+    logging, so our configuration is the only one.
+    """
+    configure_logging()
 
 
 @worker_process_init.connect
