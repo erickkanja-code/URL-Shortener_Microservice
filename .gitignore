@@ -25,3 +25,6 @@ Thumbs.db
 
 
 celerybeat-schedule*
+
+__pycache__/
+*.pyc
