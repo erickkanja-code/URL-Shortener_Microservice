@@ -12,7 +12,14 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import DATABASE_URL
 
-engine = create_engine(DATABASE_URL, pool_pre_ping=True)
+# pool_pre_ping replaces connections that died while sitting in the pool.
+# connect_timeout stops a request (or the health check) from hanging for
+# minutes when the database can't be reached: it fails after 5 seconds.
+engine = create_engine(
+    DATABASE_URL,
+    pool_pre_ping=True,
+    connect_args={"connect_timeout": 5},
+)
 
 SessionLocal = sessionmaker(engine)
 """Creates a new session. Use as `with SessionLocal() as db: ...`."""

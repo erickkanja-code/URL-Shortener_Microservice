@@ -1,6 +1,6 @@
 # Continuous integration: on every push and pull request to master, check that
 # the code is clean, the migrations match the models, the tests pass, and the
-# Docker image builds and starts.
+# whole Docker Compose stack starts and reports healthy.
 
 name: CI
 
@@ -34,13 +34,15 @@ jobs:
         run: uv sync --locked
 
       - name: Run Ruff
-        run: uv run ruff check app tests
+        run: uv run ruff check app tests gunicorn.conf.py
 
   test:
     name: Tests
     runs-on: ubuntu-latest
 
     # A real PostgreSQL server, started next to the job before the steps run.
+    # Redis is not needed: the tests use an in-memory fake Redis, and run
+    # Celery tasks immediately instead of queuing them.
     services:
       postgres:
         image: postgres:17
@@ -88,19 +90,42 @@ jobs:
         run: uv run pytest
 
   docker:
-    name: Docker image
+    name: Docker stack
     runs-on: ubuntu-latest
+
+    # The values compose.yaml reads, in place of the .env file.
+    env:
+      POSTGRES_USER: shortener
+      POSTGRES_PASSWORD: ci-password
+      POSTGRES_DB: url_shortener
+      JWT_SECRET_KEY: ci-only-key-used-for-tests
+
     steps:
       - name: Check out the code
         uses: actions/checkout@v4
 
-      - name: Build the image
-        run: docker build -t url-shortener:ci .
+      - name: Build and start every service
+        run: docker compose up -d --build
 
-      - name: Check the app can start inside the image
-        run: >-
-          docker run --rm
-          -e DATABASE_URL=postgresql+psycopg://user:password@localhost:5432/unused
-          -e JWT_SECRET_KEY=ci-only-key
-          url-shortener:ci
-          python -c "import app.main; print('App imported successfully')"
+      - name: Wait for the API to report healthy
+        run: |
+          for attempt in $(seq 1 30); do
+            if curl --silent --fail http://localhost:8000/health; then
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "The API did not become healthy within 60 seconds"
+          exit 1
+
+      - name: Check the worker and Beat are running
+        run: |
+          running=$(docker compose ps --status running --services)
+          echo "$running"
+          for service in api worker beat db redis; do
+            echo "$running" | grep -qx "$service" || { echo "$service is not running"; exit 1; }
+          done
+
+      - name: Show the logs if anything failed
+        if: failure()
+        run: docker compose logs

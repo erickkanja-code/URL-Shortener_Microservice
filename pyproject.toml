@@ -7,6 +7,7 @@ dependencies = [
     "celery[redis]>=5.7.0",
     "email-validator>=2.3.0",
     "fastapi[standard]>=0.162.2",
+    "gunicorn>=27.0.1",
     "httpx>=0.28.1",
     "psycopg[binary]>=3.3.9",
     "pwdlib[argon2]>=0.4.2",
@@ -15,6 +16,7 @@ dependencies = [
     "redis>=8.1.0",
     "slowapi>=0.1.10",
     "sqlalchemy>=2.1.8",
+    "uvicorn-worker>=0.4.0",
     "uvicorn[standard]>=0.54.0",
 ]
 

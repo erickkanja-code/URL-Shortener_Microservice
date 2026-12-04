@@ -1,0 +1,17 @@
+# Secrets: passed to containers as environment variables, never baked in.
+.env
+
+# Local tooling, caches and runtime files.
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+celerybeat-schedule*
+*.rdb
+
+# Not needed to run the app.
+.git/
+.github/
+tests/
+*.md

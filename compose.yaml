@@ -1,20 +1,44 @@
-# Settings shared by every container that runs the app's code (api, worker, beat).
+# Settings shared by every container that runs the app's code.
 x-app-environment: &app-environment
   DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
   REDIS_URL: redis://redis:6379/0
   CELERY_BROKER_URL: redis://redis:6379/1
   JWT_SECRET_KEY: ${JWT_SECRET_KEY}
   RATE_LIMIT_STORAGE_URI: redis://redis:6379/0
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
 
 services:
+  # Runs the database migrations once, then exits. The api and worker
+  # only start after it has finished successfully.
+  migrate:
+    build: .
+    container_name: url_shortener_migrate
+    command: alembic upgrade head
+    environment: *app-environment
+    depends_on:
+      db:
+        condition: service_healthy
+
   api:
     build: .
     container_name: url_shortener_api
-    command: uvicorn app.main:app --host 0.0.0.0 --port 8000
+    # No command: the image's default (Gunicorn with Uvicorn workers) is used.
     ports:
       - "8000:8000"
-    environment: *app-environment
+    environment:
+      <<: *app-environment
+      WEB_CONCURRENCY: ${WEB_CONCURRENCY:-2}
+    restart: unless-stopped
+    healthcheck:
+      # The slim image has no curl; urlopen raises (exit code 1) on a 503.
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      start_period: 10s
+      retries: 3
     depends_on:
+      migrate:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
       db:
@@ -23,9 +47,12 @@ services:
   worker:
     build: .
     container_name: url_shortener_worker
-    command: celery -A app.core.celery_app:celery_app worker --loglevel=info
+    command: celery -A app.core.celery_app:celery_app worker
     environment: *app-environment
+    restart: unless-stopped
     depends_on:
+      migrate:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
       db:
@@ -34,8 +61,9 @@ services:
   beat:
     build: .
     container_name: url_shortener_beat
-    command: celery -A app.core.celery_app:celery_app beat --loglevel=info --schedule /tmp/celerybeat-schedule
+    command: celery -A app.core.celery_app:celery_app beat --schedule /tmp/celerybeat-schedule
     environment: *app-environment
+    restart: unless-stopped
     depends_on:
       redis:
         condition: service_healthy
@@ -46,6 +74,7 @@ services:
     volumes:
       - redis_data:/data
     command: redis-server --appendonly yes
+    restart: unless-stopped
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -59,10 +88,13 @@ services:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB}
+    # Published so migrations and tests can run from your machine.
+    # A production server would not publish the database port.
     ports:
       - "5433:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
