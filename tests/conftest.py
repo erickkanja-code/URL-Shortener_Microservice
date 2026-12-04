@@ -103,10 +103,16 @@ def run_tasks_inline(db_session, monkeypatch):
     test's session instead (left open by `nullcontext`), so tasks write to the
     test database and the test sees their changes straight away.
     """
-    monkeypatch.setattr(celery_app.conf, "task_always_eager", True)
-    monkeypatch.setattr(celery_app.conf, "task_eager_propagates", True)
+    eager_settings = {"task_always_eager": True, "task_eager_propagates": True}
+    previous_settings = {key: celery_app.conf.get(key) for key in eager_settings}
+    celery_app.conf.update(eager_settings)
     monkeypatch.setattr(clicks, "SessionLocal", lambda: nullcontext(db_session))
     monkeypatch.setattr(maintenance, "SessionLocal", lambda: nullcontext(db_session))
+
+    yield
+
+    celery_app.conf.update(previous_settings)
+
 
 @pytest.fixture
 def client(db_session, run_tasks_inline):

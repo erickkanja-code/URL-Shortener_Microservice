@@ -1,8 +1,9 @@
 """Tests for write-behind click tracking with Celery.
 
 Most tests run tasks inline (eager mode, set up by the `client` fixture).
-The tests here switch eager mode off where needed, to prove the redirect
-queues the click instead of saving it.
+The tests here replace `track_click_task.delay` where needed, to prove the
+redirect queues the click instead of saving it, and falls back to saving it
+directly when the queue is down.
 """
 
 from contextlib import nullcontext
@@ -10,7 +11,6 @@ from contextlib import nullcontext
 from kombu.exceptions import OperationalError
 from sqlalchemy import select
 
-from app.core.celery_app import celery_app
 from app.models import URL, Click
 from app.tasks import clicks
 from app.tasks.clicks import track_click_task
@@ -56,7 +56,6 @@ def test_clicks_are_saved_directly_when_the_queue_is_down(client, db_session, us
     def queue_down(*args):
         raise OperationalError("Redis is down")
 
-    monkeypatch.setattr(celery_app.conf, "task_always_eager", False)
     monkeypatch.setattr(track_click_task, "delay", queue_down)
 
     response = visit(client, created["short_code"])

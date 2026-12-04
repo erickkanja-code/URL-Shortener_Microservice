@@ -13,14 +13,16 @@ from app.main import app
 
 HEALTH_ENDPOINT = "/health"
 
-# Nothing listens on port 1, so connections are refused straight away.
-UNREACHABLE_DATABASE_URL = "postgresql+psycopg://nobody:nothing@localhost:1/none"
+# Nothing listens on port 1. 127.0.0.1 (not "localhost") means one connection
+# attempt instead of two (IPv6 and IPv4), and the timeout stops a slow
+# operating system or firewall from holding the test for long.
+UNREACHABLE_DATABASE_URL = "postgresql+psycopg://nobody:nothing@127.0.0.1:1/none"
 
 
 @pytest.fixture
 def database_down(client):
     """Make the app's requests use a database that can't be reached."""
-    engine = create_engine(UNREACHABLE_DATABASE_URL)
+    engine = create_engine(UNREACHABLE_DATABASE_URL, connect_args={"connect_timeout": 2})
 
     def unreachable_db():
         with Session(engine) as session:
@@ -34,7 +36,8 @@ def database_down(client):
 @pytest.fixture
 def redis_down(monkeypatch):
     """Point the app's Redis client at a server that can't be reached."""
-    monkeypatch.setattr(cache, "redis_client", redis.Redis(port=1, socket_connect_timeout=1))
+    unreachable = redis.Redis(host="127.0.0.1", port=1, socket_connect_timeout=1)
+    monkeypatch.setattr(cache, "redis_client", unreachable)
 
 
 def test_healthy_when_database_and_redis_are_up(client):
@@ -81,5 +84,5 @@ def test_reports_each_dependency_when_both_are_down(client, database_down, redis
 def test_failure_details_are_not_sent_to_the_client(client, database_down):
     body = client.get(HEALTH_ENDPOINT).text
 
-    assert "localhost:1" not in body
+    assert "127.0.0.1:1" not in body
     assert "nobody" not in body

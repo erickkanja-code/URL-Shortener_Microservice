@@ -52,10 +52,14 @@ def test_create_url_returns_the_new_url(client, user, user_headers):
     assert body["is_active"] is True
 
 
-def test_create_url_ignores_an_owner_id_in_the_body(client, user, other_user, user_headers):
-    body = create_url(client, user_headers, owner_id=other_user.id)
+def test_create_url_rejects_an_owner_id_in_the_body(client, other_user, user_headers):
+    response = client.post(
+        URLS_ENDPOINT,
+        json={"original_url": "https://example.com", "owner_id": other_user.id},
+        headers=user_headers,
+    )
 
-    assert body["owner"]["id"] == user.id
+    assert response.status_code == 422
 
 
 def test_create_url_generates_a_valid_random_short_code(client, user_headers):
